@@ -41,6 +41,8 @@ Options:
   --http-auth-header-name <HEADER>    Name of the HTTP header to read auth credentials from (overrides NEO4J_MCP_HTTP_AUTH_HEADER_NAME)
   --http-allow-unauthenticated-ping <BOOLEAN> Allow unauthenticated ping (overrides NEO4J_MCP_HTTP_ALLOW_UNAUTHENTICATED_PING)
   --request-timeout <DURATION>       Maximum duration for a single MCP request, up to 30m. Also caps the per-request X-Neo4j-MCP-Request-Timeout header in HTTP mode (overrides environment variable NEO4J_MCP_REQUEST_TIMEOUT)
+  --read-cypher-allowed-procedures <NAMES> Comma-separated procedures read-cypher may call; a trailing .* allows a namespace (overrides NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES)
+  --read-cypher-allowed-functions <NAMES>  Comma-separated non-built-in functions read-cypher may call; a trailing .* allows a namespace (overrides NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS)
 
 Required Environment Variables (STDIO mode):
   NEO4J_MCP_URI       Neo4j database URI
@@ -66,6 +68,8 @@ Optional Environment Variables:
   NEO4J_MCP_HTTP_AUTH_HEADER_NAME Name of the HTTP header to read auth credentials from (default: Authorization)
   NEO4J_MCP_HTTP_ALLOW_UNAUTHENTICATED_PING Allow unauthenticated ping health checks (default: false)
   NEO4J_MCP_REQUEST_TIMEOUT Maximum duration for a single MCP request (default: 3m, maximum: 30m)
+  NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES Procedures read-cypher may call; empty allows none (default: db.labels,db.relationshipTypes,db.propertyKeys,db.schema.*,dbms.components)
+  NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS Non-built-in functions read-cypher may call; empty allows none (default: apoc.convert.*,apoc.coll.*,apoc.map.*,apoc.text.*,apoc.date.*)
 
 Examples:
   # Using environment variables
@@ -98,6 +102,8 @@ type Args struct {
 	AuthHeaderName               string
 	HTTPAllowUnauthenticatedPing string
 	RequestTimeout               string
+	ReadCypherAllowedProcedures  *string // nil when unset; an explicit empty value allows nothing
+	ReadCypherAllowedFunctions   *string // nil when unset; an explicit empty value allows nothing
 }
 
 // this is a list of known configuration flags to be skipped in HandleArgs
@@ -122,6 +128,8 @@ var argsSlice = []string{
 	"--http-auth-header-name",
 	"--http-allow-unauthenticated-ping",
 	"--request-timeout",
+	"--read-cypher-allowed-procedures",
+	"--read-cypher-allowed-functions",
 }
 
 // ParseConfigFlags parses CLI flags and returns configuration values.
@@ -153,6 +161,15 @@ func ParseConfigFlags() *Args {
 	authHeaderName := flag.String("http-auth-header-name", "", "Name of the HTTP header to read auth credentials from (overrides NEO4J_MCP_HTTP_AUTH_HEADER_NAME env var)")
 	allowUnauthenticatedPing := flag.String("http-allow-unauthenticated-ping", "", "Allow unauthenticated ping: true or false (overrides NEO4J_MCP_HTTP_ALLOW_UNAUTHENTICATED_PING env var)")
 	requestTimeout := flag.String("request-timeout", "", "Maximum duration for a single MCP request, up to 30m (overrides NEO4J_MCP_REQUEST_TIMEOUT env var)")
+	var allowedProcedures, allowedFunctions *string
+	flag.Func("read-cypher-allowed-procedures", "Comma-separated procedures read-cypher may call; empty allows none (overrides NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES env var)", func(s string) error {
+		allowedProcedures = &s
+		return nil
+	})
+	flag.Func("read-cypher-allowed-functions", "Comma-separated non-built-in functions read-cypher may call; empty allows none (overrides NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS env var)", func(s string) error {
+		allowedFunctions = &s
+		return nil
+	})
 	flag.Parse()
 
 	return &Args{
@@ -175,6 +192,8 @@ func ParseConfigFlags() *Args {
 		HTTPAllowUnauthenticatedPing: *allowUnauthenticatedPing,
 		AuthHeaderName:               *authHeaderName,
 		RequestTimeout:               *requestTimeout,
+		ReadCypherAllowedProcedures:  allowedProcedures,
+		ReadCypherAllowedFunctions:   allowedFunctions,
 	}
 }
 

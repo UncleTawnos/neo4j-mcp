@@ -42,5 +42,6 @@ dist/
 # Agents
 CLAUDE.md
 gemini.md
+.agentic/
 
 *.pem

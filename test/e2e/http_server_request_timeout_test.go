@@ -142,7 +142,8 @@ func TestHTTPRequestTimeoutInitialize(t *testing.T) {
 func TestHTTPRequestTimeoutToolCall(t *testing.T) {
 	t.Parallel()
 
-	baseURL := startHTTPModeServer(t)
+	// the slow query needs apoc.util.sleep, which the read-cypher plan check blocks by default
+	baseURL := startHTTPModeServer(t, "--read-cypher-allowed-procedures", "apoc.util.sleep")
 
 	tests := []struct {
 		name      string

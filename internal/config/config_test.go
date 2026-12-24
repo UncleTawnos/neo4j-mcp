@@ -1331,3 +1331,68 @@ func TestLoadConfig_RequestTimeout(t *testing.T) {
 		require.ErrorContains(t, err, "must not exceed 30m0s")
 	})
 }
+
+func TestLoadConfig_ReadCypherAllowlists(t *testing.T) {
+	t.Setenv("NEO4J_MCP_TRANSPORT_MODE", "stdio")
+	t.Setenv("NEO4J_MCP_URI", "bolt://localhost:7687")
+	t.Setenv("NEO4J_MCP_USERNAME", "testuser")
+	t.Setenv("NEO4J_MCP_PASSWORD", "testpass")
+	t.Setenv("NEO4J_MCP_DATABASE", "neo4j")
+
+	defaultProcedures, err := ParseNameAllowlist(DefaultReadCypherAllowedProcedures)
+	require.NoError(t, err)
+	defaultFunctions, err := ParseNameAllowlist(DefaultReadCypherAllowedFunctions)
+	require.NoError(t, err)
+
+	t.Run("defaults when unset", func(t *testing.T) {
+		cfg, err := LoadConfig(nil)
+		require.NoError(t, err)
+		assert.Equal(t, defaultProcedures, cfg.ReadCypherAllowedProcedures)
+		assert.Equal(t, defaultFunctions, cfg.ReadCypherAllowedFunctions)
+	})
+
+	t.Run("values from env", func(t *testing.T) {
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES", "db.labels")
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS", "apoc.text.*, my.fn")
+
+		cfg, err := LoadConfig(nil)
+		require.NoError(t, err)
+		assert.Equal(t, NameAllowlist{"db.labels"}, cfg.ReadCypherAllowedProcedures)
+		assert.Equal(t, NameAllowlist{"apoc.text.*", "my.fn"}, cfg.ReadCypherAllowedFunctions)
+	})
+
+	t.Run("empty env allows nothing", func(t *testing.T) {
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES", "")
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS", "")
+
+		cfg, err := LoadConfig(nil)
+		require.NoError(t, err)
+		assert.Empty(t, cfg.ReadCypherAllowedProcedures)
+		assert.Empty(t, cfg.ReadCypherAllowedFunctions)
+	})
+
+	t.Run("cli overrides env", func(t *testing.T) {
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES", "db.labels")
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS", "apoc.text.*")
+
+		cfg, err := LoadConfig(&CLIOverrides{
+			ReadCypherAllowedProcedures: newStringPtr("db.schema.*"),
+			ReadCypherAllowedFunctions:  newStringPtr(""),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, NameAllowlist{"db.schema.*"}, cfg.ReadCypherAllowedProcedures)
+		assert.Empty(t, cfg.ReadCypherAllowedFunctions)
+	})
+
+	t.Run("invalid procedure entry", func(t *testing.T) {
+		t.Setenv("NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES", "*")
+
+		_, err := LoadConfig(nil)
+		require.ErrorContains(t, err, "invalid NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES")
+	})
+
+	t.Run("invalid function entry from cli", func(t *testing.T) {
+		_, err := LoadConfig(&CLIOverrides{ReadCypherAllowedFunctions: newStringPtr("apoc.*.x")})
+		require.ErrorContains(t, err, "invalid NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS")
+	})
+}

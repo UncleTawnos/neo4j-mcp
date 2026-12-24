@@ -264,6 +264,18 @@ func TestHandleArgs(t *testing.T) {
 			expectedExitCode: 1,
 			expectedStderr:   "--request-timeout requires a value",
 		},
+		{
+			name:             "read-cypher allowlist flags with values",
+			args:             []string{testProgramName, "--read-cypher-allowed-procedures", "db.labels", "--read-cypher-allowed-functions", "apoc.text.*"},
+			version:          testVersion,
+			expectedExitCode: -1,
+		},
+		{
+			name:             "read-cypher allowlist flag with explicit empty value",
+			args:             []string{testProgramName, "--read-cypher-allowed-functions", ""},
+			version:          testVersion,
+			expectedExitCode: -1,
+		},
 	}
 
 	for _, tt := range tests {

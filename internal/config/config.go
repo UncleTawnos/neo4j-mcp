@@ -61,6 +61,10 @@ type Config struct {
 	AuthHeaderName           string        // HTTP header name to read auth credentials from (default: "Authorization")
 	AllowUnauthenticatedPing bool          // If true, allows unauthenticated ping health checks in HTTP mode
 	RequestTimeout           time.Duration // Maximum duration for a single MCP request (default: 3m)
+	// ReadCypherAllowedProcedures lists the procedures read-cypher may call (NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES).
+	ReadCypherAllowedProcedures NameAllowlist
+	// ReadCypherAllowedFunctions lists the non-built-in functions read-cypher may call (NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS).
+	ReadCypherAllowedFunctions NameAllowlist
 }
 
 // Validate validates the configuration and returns an error if invalid
@@ -166,6 +170,9 @@ type CLIOverrides struct {
 	AuthHeaderName           string
 	AllowUnauthenticatedPing string
 	RequestTimeout           string
+	// The read-cypher allowlists are pointers so an explicit empty value (allow nothing) differs from an unset flag.
+	ReadCypherAllowedProcedures *string
+	ReadCypherAllowedFunctions  *string
 }
 
 // LoadConfig loads configuration from environment variables, applies CLI overrides, and validates.
@@ -188,6 +195,8 @@ func LoadConfig(cliOverrides *CLIOverrides) (*Config, error) {
 	}
 
 	allowedURIs := GetEnv("NEO4J_MCP_HTTP_ALLOWED_URIS")
+	allowedProcedures := lookupEnvWithDefault("NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES", DefaultReadCypherAllowedProcedures)
+	allowedFunctions := lookupEnvWithDefault("NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS", DefaultReadCypherAllowedFunctions)
 
 	cfg := &Config{
 		URI:                      GetEnv("NEO4J_MCP_URI"),
@@ -286,11 +295,25 @@ func LoadConfig(cliOverrides *CLIOverrides) (*Config, error) {
 			}
 			cfg.RequestTimeout = requestTimeout
 		}
+		if cliOverrides.ReadCypherAllowedProcedures != nil {
+			allowedProcedures = *cliOverrides.ReadCypherAllowedProcedures
+		}
+		if cliOverrides.ReadCypherAllowedFunctions != nil {
+			allowedFunctions = *cliOverrides.ReadCypherAllowedFunctions
+		}
 	}
 
 	cfg.HTTPAllowedURIs, err = ParseAllowedURIs(allowedURIs)
 	if err != nil {
 		return nil, fmt.Errorf("invalid NEO4J_MCP_HTTP_ALLOWED_URIS: %w", err)
+	}
+	cfg.ReadCypherAllowedProcedures, err = ParseNameAllowlist(allowedProcedures)
+	if err != nil {
+		return nil, fmt.Errorf("invalid NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES: %w", err)
+	}
+	cfg.ReadCypherAllowedFunctions, err = ParseNameAllowlist(allowedFunctions)
+	if err != nil {
+		return nil, fmt.Errorf("invalid NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS: %w", err)
 	}
 
 	// Set default HTTP port based on TLS configuration if not explicitly provided
@@ -334,6 +357,15 @@ func GetEnv(key string) string {
 // GetEnvWithDefault returns the value of an environment variable or a default value
 func GetEnvWithDefault(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
+// lookupEnvWithDefault returns the value of an environment variable, or defaultValue only when it is unset.
+// Unlike GetEnvWithDefault, a variable set to the empty string returns "".
+func lookupEnvWithDefault(key, defaultValue string) string {
+	if value, ok := os.LookupEnv(key); ok {
 		return value
 	}
 	return defaultValue

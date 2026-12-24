@@ -1,6 +1,6 @@
 # Integration Tests
 
-Integration tests for the Neo4j MCP server using a shared Neo4j container (includes APOC + GDS).
+Integration tests for the Neo4j MCP server using a shared Neo4j container (default image `neo4j:2026.10.1-community`, override with `NEO4J_IMAGE`; plugins from `NEO4J_PLUGINS`, default APOC + GDS, both unrestricted). `TestReadCypherGuard` requires APOC, also when running against an external database.
 
 ## Quick Start
 

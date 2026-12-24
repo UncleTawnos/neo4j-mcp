@@ -98,11 +98,13 @@ func Close(ctx context.Context) {
 // createNeo4jContainer starts a Neo4j container for testing
 func createNeo4jContainer(ctx context.Context) (testcontainers.Container, string, error) {
 	req := testcontainers.ContainerRequest{
-		Image:        config.GetEnvWithDefault("NEO4J_IMAGE", "neo4j:5.24.2-community"),
+		Image:        config.GetEnvWithDefault("NEO4J_IMAGE", "neo4j:2026.10.1-community"),
 		ExposedPorts: []string{"7687/tcp"},
 		Env: map[string]string{
-			"NEO4J_AUTH":        fmt.Sprintf("%s/%s", config.GetEnvWithDefault("NEO4J_USERNAME", "neo4j"), config.GetEnvWithDefault("NEO4J_PASSWORD", "password")),
-			"NEO4JLABS_PLUGINS": config.GetEnvWithDefault("NEO4JLABS_PLUGINS", `["apoc","graph-data-science"]`),
+			"NEO4J_AUTH":    fmt.Sprintf("%s/%s", config.GetEnvWithDefault("NEO4J_USERNAME", "neo4j"), config.GetEnvWithDefault("NEO4J_PASSWORD", "password")),
+			"NEO4J_PLUGINS": config.GetEnvWithDefault("NEO4J_PLUGINS", `["apoc","graph-data-science"]`),
+			// Unrestricted APOC and GDS, as deployments commonly run them; the read-cypher guard tests rely on it.
+			"NEO4J_dbms_security_procedures_unrestricted": "apoc.*,gds.*",
 		},
 		WaitingFor: wait.ForListeningPort("7687/tcp").WithStartupTimeout(119 * time.Second),
 	}

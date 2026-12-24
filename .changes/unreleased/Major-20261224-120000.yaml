@@ -1,0 +1,4 @@
+kind: Major
+body: |
+  `read-cypher` now inspects the `EXPLAIN` plan before running a query and rejects `LOAD CSV`, procedures outside `NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES` (`--read-cypher-allowed-procedures`, default `db.labels,db.relationshipTypes,db.propertyKeys,db.schema.*,dbms.components`), and namespaced functions that are neither built-in nor in `NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS` (`--read-cypher-allowed-functions`, default `apoc.convert.*,apoc.coll.*,apoc.map.*,apoc.text.*,apoc.date.*`). This stops read-only queries such as `LOAD CSV FROM 'http://...'`, `apoc.load.json` or `apoc.cypher.runFirstColumnSingle` from making the Neo4j server fetch internal URLs. Queries that use other APOC or GDS procedures or functions through `read-cypher` are now rejected unless they are added to the allowlists.
+time: 2026-12-24T12:00:00.000000+00:00

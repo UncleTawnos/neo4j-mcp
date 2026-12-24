@@ -33,6 +33,8 @@ The following environment variables and equivalent command-line flags are genera
 | `NEO4J_MCP_TRANSPORT_MODE` | `--transport-mode` | Transport mode: `stdio` or `http` | `stdio`
 | `NEO4J_MCP_TOOLS` | `--tools` | Comma-separated list of tools advertised by the server; see xref:tools.adoc#_tool_filtering[Tool filtering] | All four tools
 | `NEO4J_MCP_REQUEST_TIMEOUT` | `--request-timeout` | Maximum time allowed for an MCP request; specify a number followed by a time unit, such as `45s` or `5m` | `3m` (maximum `30m`)
+| `NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES` | `--read-cypher-allowed-procedures` | Comma-separated procedures `read-cypher` may call; a trailing `.*` allows a namespace; empty allows none. See xref:tools.adoc#read-cypher-plan-check[Plan check] | `db.labels,db.relationshipTypes,db.propertyKeys,db.schema.*,dbms.components`
+| `NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS` | `--read-cypher-allowed-functions` | Comma-separated non-built-in functions `read-cypher` may call; a trailing `.*` allows a namespace; empty allows none. See xref:tools.adoc#read-cypher-plan-check[Plan check] | `apoc.convert.*,apoc.coll.*,apoc.map.*,apoc.text.*,apoc.date.*`
 |===
 
 [[request-timeout]]

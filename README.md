@@ -15,7 +15,7 @@ By implementing the Model Context Protocol (MCP), it acts as a bridge between an
 ## Tools
 
 - `get-schema` — introspect labels, relationship types, property keys
-- `read-cypher` — execute read-only Cypher queries that do not modify database data, enforced via `EXPLAIN` and Neo4j's query-type classification. **Note:** custom procedures or functions incorrectly classified as read-only by Neo4j may bypass this check; ensuring correct classification is the responsibility of the procedure/function maintainer.
+- `read-cypher` — execute read-only Cypher queries that do not modify database data, enforced via `EXPLAIN` and Neo4j's query-type classification. The `EXPLAIN` plan is also checked: `LOAD CSV` is rejected, and procedures and non-built-in functions must be on an allowlist (`NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES`, `NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS`), so APOC loaders and dynamic-Cypher helpers cannot be used to fetch URLs. **Note:** an allowlisted procedure or function that Neo4j classifies as read-only but that modifies data or performs I/O passes both checks; review what you add to the allowlists.
 - `write-cypher` — execute write Cypher queries (disabled if `NEO4J_MCP_READ_ONLY=true`)
 - `list-gds-procedures` — list available GDS procedures
 

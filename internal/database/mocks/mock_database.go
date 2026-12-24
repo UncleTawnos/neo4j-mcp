@@ -71,19 +71,20 @@ func (mr *MockServiceMockRecorder) ExecuteWriteQuery(ctx, cypher, params any) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteWriteQuery", reflect.TypeOf((*MockService)(nil).ExecuteWriteQuery), ctx, cypher, params)
 }
 
-// GetQueryType mocks base method.
-func (m *MockService) GetQueryType(ctx context.Context, cypher string, params map[string]any) (neo4j.QueryType, error) {
+// ExplainQuery mocks base method.
+func (m *MockService) ExplainQuery(ctx context.Context, cypher string, params map[string]any) (neo4j.QueryType, neo4j.Plan, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetQueryType", ctx, cypher, params)
+	ret := m.ctrl.Call(m, "ExplainQuery", ctx, cypher, params)
 	ret0, _ := ret[0].(neo4j.QueryType)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
+	ret1, _ := ret[1].(neo4j.Plan)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
 }
 
-// GetQueryType indicates an expected call of GetQueryType.
-func (mr *MockServiceMockRecorder) GetQueryType(ctx, cypher, params any) *gomock.Call {
+// ExplainQuery indicates an expected call of ExplainQuery.
+func (mr *MockServiceMockRecorder) ExplainQuery(ctx, cypher, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetQueryType", reflect.TypeOf((*MockService)(nil).GetQueryType), ctx, cypher, params)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExplainQuery", reflect.TypeOf((*MockService)(nil).ExplainQuery), ctx, cypher, params)
 }
 
 // Neo4jRecordsToJSON mocks base method.

@@ -160,38 +160,37 @@ func (s *Neo4jService) ExecuteWriteQuery(ctx context.Context, cypher string, par
 	return res.Records, nil
 }
 
-// GetQueryType prefixes the provided query with EXPLAIN and returns the query type (e.g. 'r' for read, 'w' for write).
-// This allows read-only tools to determine if a query modifies database data.
-// Limitation: custom procedures or functions that are incorrectly classified as read-only by Neo4j
-// will pass this check. Correct query classification is the responsibility of the procedure/function maintainer.
-func (s *Neo4jService) GetQueryType(ctx context.Context, cypher string, params map[string]any) (neo4j.QueryType, error) {
+// ExplainQuery prefixes the provided query with EXPLAIN and returns the query type (e.g. 'r' for read, 'w' for write)
+// and the execution plan. The query is planned, not run.
+// Limitation: the query type comes from Neo4j; custom procedures or functions that are incorrectly classified as
+// read-only will be reported as read-only. Callers that need more than the query type inspect the plan.
+func (s *Neo4jService) ExplainQuery(ctx context.Context, cypher string, params map[string]any) (neo4j.QueryType, neo4j.Plan, error) {
 	explainedQuery := strings.Join([]string{"EXPLAIN", cypher}, " ")
 
 	driver, err := s.getDriver(ctx)
 	if err != nil {
-		return neo4j.QueryTypeUnknown, err
+		return neo4j.QueryTypeUnknown, nil, err
 	}
 
 	queryOptions, err := s.buildQueryOptions(ctx)
 	if err != nil {
-		return neo4j.QueryTypeUnknown, err
+		return neo4j.QueryTypeUnknown, nil, err
 	}
 
 	res, err := neo4j.ExecuteQuery(ctx, driver, explainedQuery, params, neo4j.EagerResultTransformer, queryOptions...)
 	if err != nil {
-		wrappedErr := fmt.Errorf("error during GetQueryType: %w", err)
-		slog.Error("Error during GetQueryType", ErrorLogAttrs(wrappedErr)...)
-		return neo4j.QueryTypeUnknown, s.redactConnectivityError(wrappedErr)
+		wrappedErr := fmt.Errorf("error during ExplainQuery: %w", err)
+		slog.Error("Error during ExplainQuery", ErrorLogAttrs(wrappedErr)...)
+		return neo4j.QueryTypeUnknown, nil, s.redactConnectivityError(wrappedErr)
 	}
 
 	if res.Summary == nil {
-		err := fmt.Errorf("error during GetQueryType: no summary returned for explained query")
-		slog.Error("Error during GetQueryType", "error", err)
-		return neo4j.QueryTypeUnknown, err
+		err := fmt.Errorf("error during ExplainQuery: no summary returned for explained query")
+		slog.Error("Error during ExplainQuery", "error", err)
+		return neo4j.QueryTypeUnknown, nil, err
 	}
 
-	return res.Summary.QueryType(), nil
-
+	return res.Summary.QueryType(), res.Summary.Plan(), nil
 }
 
 // Neo4jRecordsToJSON converts Neo4j records to JSON string

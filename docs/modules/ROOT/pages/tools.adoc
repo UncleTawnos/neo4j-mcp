@@ -6,7 +6,7 @@ Provided tools:
 |===
 | Tool                 | ReadOnly | Purpose                                        | Notes
 | `get-schema`         | Yes      | Introspect labels, relationship types, property keys | Provide valuable context to the client LLMs.
-| `read-cypher`        | Yes      | Execute arbitrary Cypher (read mode)           | Rejects writes, schema/admin operations, and PROFILE queries.
+| `read-cypher`        | Yes      | Execute arbitrary Cypher (read mode)           | Rejects writes, schema/admin operations, PROFILE queries, `LOAD CSV`, and procedures or functions outside the allowlists; see <<read-cypher-plan-check>>.
 | `write-cypher`       | No       | Execute arbitrary Cypher (write mode)          | Caution: LLM-generated queries can cause harm. Use only in development environments. Not exposed when readonly mode is enabled.
 | `list-gds-procedures` | Yes     | List GDS procedures available in the instance  | Enabled by default. Requires GDS; see <<gds-requirement>>.
 |===
@@ -64,6 +64,48 @@ Read-only tools, such as `read-cypher`, perform an extra round-trip to the Neo4j
 - **Admin queries**: Commands like `SHOW USERS`, `SHOW DATABASES`, etc., are treated as non-read queries and must use a write-capable tool, such as `write-cypher`.
 - **Profile queries**: `EXPLAIN PROFILE` queries are treated as non-read queries, even if the underlying statement is read-only.
 - **Schema operations**: `CREATE INDEX`, `DROP CONSTRAINT`, etc., are treated as non-read queries.
+
+[[read-cypher-plan-check]]
+=== Plan check
+
+A query Neo4j classifies as read-only can still reach outside the database.
+`LOAD CSV FROM 'http://...'` and APOC loaders such as `apoc.load.json` make the Neo4j server fetch a URL, and helpers such as `apoc.cypher.runFirstColumnSingle` run Cypher from a string.
+When the query text comes from an LLM, text in the data it reads can steer it into such a query.
+
+`read-cypher` therefore inspects the `EXPLAIN` plan of every query before running it, and rejects the query when the plan contains:
+
+- a `LoadCSV` operator (`LOAD CSV`, including inside `CALL {}` subqueries);
+- a procedure call whose fully-qualified name is not in `NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES` (`--read-cypher-allowed-procedures`);
+- a namespaced function call (for example `apoc.load.json(...)` or `my.fn(...)`) that is neither a built-in Cypher function nor in `NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS` (`--read-cypher-allowed-functions`).
+
+Rejected queries return a tool error naming what was blocked, for example `read-cypher blocked this query: procedure apoc.load.json is not in the allowed procedures (NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES).`
+If the plan cannot be verified, the query is not run either.
+
+Both allowlists are comma-separated fully-qualified names; an entry ending in `.*` allows a whole namespace (for example `db.schema.*`).
+Names are case-sensitive.
+An unset variable uses the default below; a variable set to an empty value allows no procedures or no non-built-in functions.
+
+[cols="2,3", options="header"]
+|===
+| Allowlist  | Default
+| Procedures | `db.labels,db.relationshipTypes,db.propertyKeys,db.schema.*,dbms.components`
+| Functions  | `apoc.convert.*,apoc.coll.*,apoc.map.*,apoc.text.*,apoc.date.*`
+|===
+
+The default functions are APOC families that transform values; according to their APOC descriptions, none of them performs network or file I/O.
+`dbms.components` is a `DBMS`-mode procedure: Neo4j classifies a query calling it as a schema query, so the query-type check rejects it in `read-cypher` before the allowlist is consulted.
+
+How names are found:
+
+- Procedure names come from the `ProcedureCall` operators of the plan.
+- Function names are read from the plan's operator arguments, not from the query text.
+Neo4j removes comments, normalizes backtick-quoted names and replaces most string literals with parameters in the plan, so look-alike text such as `RETURN 'apoc.load.json('` does not trigger the check.
+Literals that remain in the plan and backtick-quoted identifiers are skipped by the scanner.
+- Built-in functions are identified with `SHOW FUNCTIONS`, run only when a query calls a namespaced function that is not in the allowlist. Built-in names are matched case-insensitively, as Cypher resolves them that way.
+
+The check applies to `read-cypher` only.
+`get-schema` and `list-gds-procedures` run fixed queries of their own and are not affected.
+`write-cypher` is not checked; it can run `LOAD CSV` and any procedure the Neo4j user may execute, so keep it disabled (`NEO4J_MCP_READ_ONLY=true`) wherever queries come from an LLM.
 
 [[gds-requirement]]
 == GDS requirement

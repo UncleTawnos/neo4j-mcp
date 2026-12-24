@@ -21,8 +21,10 @@ import (
 // Individual tools can also be selected via Config.Tools, which can be set by the NEO4J_MCP_TOOLS environment variable or --tools flag, with Config.ReadOnly taking precedence.
 func (s *Neo4jMCPServer) registerTools() {
 	deps := &tools.ToolDependencies{
-		DBService:        s.dbService,
-		AnalyticsService: s.anService,
+		DBService:                   s.dbService,
+		AnalyticsService:            s.anService,
+		ReadCypherAllowedProcedures: s.config.ReadCypherAllowedProcedures,
+		ReadCypherAllowedFunctions:  s.config.ReadCypherAllowedFunctions,
 	}
 
 	var registered []string

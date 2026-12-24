@@ -35,6 +35,8 @@ var envVarsExcludedFromRegistryEntry = map[string]string{
 	"NEO4J_MCP_HTTP_TLS_ENABLED":                "HTTP transport only; the registry package runs stdio",
 	"NEO4J_MCP_HTTP_TLS_KEY_FILE":               "HTTP transport only; the registry package runs stdio",
 	"NEO4J_MCP_LOG_FORMAT":                      "deployment knob, not an install-time choice",
+	"NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS":   "security policy with safe defaults, not an install-time choice",
+	"NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES":  "security policy with safe defaults, not an install-time choice",
 	"NEO4J_MCP_TELEMETRY":                       "deployment knob, not an install-time choice",
 	"NEO4J_MCP_TRANSPORT_MODE":                  "transport is fixed to stdio by the registry package's transport declaration",
 }

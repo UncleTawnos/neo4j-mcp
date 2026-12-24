@@ -36,8 +36,8 @@ func handleReadCypher(ctx context.Context, args ReadCypherInput, deps *tools.Too
 		return tools.NewToolErrorResult(errMessage), nil, nil
 	}
 
-	// Get queryType by pre-appending "EXPLAIN" to identify if the query is of type "r", if not raise a ToolResultError
-	queryType, err := deps.DBService.GetQueryType(ctx, Query, Params)
+	// EXPLAIN the query to get its type and plan without running it
+	queryType, plan, err := deps.DBService.ExplainQuery(ctx, Query, Params)
 	if err != nil {
 		slog.Error("error classifying cypher query", database.ErrorLogAttrs(err)...)
 		return tools.NewToolErrorResult(err.Error()), nil, nil
@@ -47,6 +47,18 @@ func handleReadCypher(ctx context.Context, args ReadCypherInput, deps *tools.Too
 		errMessage := "read-cypher can only run read-only Cypher statements. For write operations (CREATE, MERGE, DELETE, SET, etc...), schema/admin commands, or PROFILE queries, use write-cypher instead."
 		slog.Error("rejected non-read query", "type", queryType)
 		return tools.NewToolErrorResult(errMessage), nil, nil
+	}
+
+	// A read-only query can still reach outside the database (LOAD CSV, APOC loaders, dynamic Cypher),
+	// so the plan is checked against the procedure and function allowlists
+	reason, err := checkReadPlan(ctx, deps, plan)
+	if err != nil {
+		slog.Error("error checking cypher query plan", database.ErrorLogAttrs(err)...)
+		return tools.NewToolErrorResult("read-cypher could not verify the query plan, so the query was not run: " + err.Error()), nil, nil
+	}
+	if reason != "" {
+		slog.Warn("read-cypher blocked a query", "reason", reason)
+		return tools.NewToolErrorResult("read-cypher blocked this query: " + reason + "."), nil, nil
 	}
 
 	// Execute the Cypher query using the database service (now confirmed read-only)

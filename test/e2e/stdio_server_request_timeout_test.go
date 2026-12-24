@@ -101,6 +101,8 @@ func TestStdioRequestTimeoutToolCall(t *testing.T) {
 				"--database", cfg.Database,
 				"--telemetry", "false",
 				"--request-timeout", tc.timeout,
+				// the slow query needs apoc.util.sleep, which the read-cypher plan check blocks by default
+				"--read-cypher-allowed-procedures", "apoc.util.sleep",
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
