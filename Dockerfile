@@ -1,23 +1,42 @@
-# Neo4j MCP Server
-# Downloads and runs the official Neo4j MCP server binary
+# Builder stage
+FROM golang:1.27-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS builder
 
-FROM alpine:3.21
+ARG VERSION=development
 
-ARG NEO4J_MCP_VERSION=1.4.6
+LABEL io.modelcontextprotocol.server.name="io.github.neo4j/mcp"
 
-# Install dependencies
-RUN apk add --no-cache ca-certificates wget
+WORKDIR /build
 
-# Download the binary
-RUN wget -O /tmp/neo4j-mcp.tar.gz \
-      "https://github.com/neo4j/mcp/releases/download/v${NEO4J_MCP_VERSION}/neo4j-mcp_Linux_x86_64.tar.gz" && \
-    tar -xzf /tmp/neo4j-mcp.tar.gz -C /usr/local/bin && \
-    chmod +x /usr/local/bin/neo4j-mcp && \
-    rm /tmp/neo4j-mcp.tar.gz
+# Install CA certificates
+RUN apk add --no-cache --upgrade "ca-certificates>=20261020"
 
-# Verify installation
-RUN neo4j-mcp -v
+# Copy go mod files
+COPY go.mod go.sum ./
 
-EXPOSE 8000
+# Download dependencies
+RUN go mod download
 
-ENTRYPOINT ["neo4j-mcp"]
+# Copy source code
+COPY . .
+
+# Build the binary
+RUN CGO_ENABLED=0 GOOS=linux go build -C cmd/neo4j-mcp -a -installsuffix cgo \
+    -ldflags "-X main.Version=${VERSION}" \
+    -o ../../neo4j-mcp
+
+# Runtime stage
+FROM scratch
+
+WORKDIR /app
+
+# Copy binary from builder
+COPY --from=builder /build/neo4j-mcp /app/neo4j-mcp
+
+# Copy CA certificates for HTTPS connections
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
+# Run as non-root user (UID 65532 is a standard non-root user ID)
+USER 65532:65532
+
+# Set entrypoint
+ENTRYPOINT ["/app/neo4j-mcp"]
