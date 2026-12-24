@@ -297,6 +297,32 @@ func TestReadCypherHandler_PlanGuard(t *testing.T) {
 			plan:        produce(node("Filter", "isBuiltIn", node("ShowFunctions", "allFunctions, columns(name, isBuiltIn)"))),
 			wantBlocked: "SHOW commands are not allowed",
 		},
+		// Plans below as Neo4j 2026.10.1 reports them (5.24.2 rejects the nested form as a syntax error);
+		// EXPLAIN gives query type "r" for all of them on both versions.
+		{
+			name:        "TERMINATE TRANSACTIONS is blocked",
+			query:       `TERMINATE TRANSACTIONS 'neo4j-transaction-1'`,
+			plan:        produce(node("TerminateTransactions", "defaultColumns, transactions($autostring_0)")),
+			wantBlocked: "TERMINATE commands are not allowed",
+		},
+		{
+			// The real plan also has a ShowTransactions child, left out so the Terminate check is what blocks.
+			name:        "TERMINATE TRANSACTIONS under an Apply is blocked",
+			query:       `SHOW TRANSACTIONS YIELD transactionId AS t TERMINATE TRANSACTIONS t YIELD message RETURN message`,
+			plan:        produce(node("Apply", "", node("TerminateTransactions", "columns(message), transactions(t)"))),
+			wantBlocked: "TERMINATE commands are not allowed",
+		},
+		{
+			name:        "TERMINATE in a subquery in a list comprehension is blocked",
+			query:       `RETURN [x IN [1] | COUNT { TERMINATE TRANSACTION 'neo4j-transaction-1' YIELD message RETURN message }] AS c`,
+			plan:        produce(node("Projection", "[x IN $autolist_1 | COUNT {   TERMINATE TRANSACTIONS $`autostring_0`   YIELD message   RETURN message AS message }] AS c")),
+			wantBlocked: "TERMINATE commands are not allowed",
+		},
+		{
+			name:  "variable named terminate runs",
+			query: `WITH 1 AS terminate RETURN [x IN [1] | terminate + x] AS c, terminate AS t`,
+			plan:  produce(node("Projection", "[x IN $autolist_1 | terminate + x] AS c, terminate AS t, `TERMINATE` AS `TRANSACTIONS`", node("Projection", "$autoint_0 AS terminate"))),
+		},
 		{
 			name:  "allowed procedure in a subquery in a list comprehension runs",
 			query: `RETURN [x IN [1] | COLLECT { CALL db.labels() YIELD label RETURN label }] AS c`,

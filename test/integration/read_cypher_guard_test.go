@@ -13,6 +13,7 @@ import (
 	"github.com/neo4j/mcp/internal/config"
 	"github.com/neo4j/mcp/internal/tools/cypher"
 	"github.com/neo4j/mcp/test/integration/helpers"
+	"github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
 // TestReadCypherGuard runs real SSRF and dynamic-Cypher queries through read-cypher against a Neo4j
@@ -55,6 +56,62 @@ func TestReadCypherGuard(t *testing.T) {
 		}
 	})
 
+	// txRun runs a query to completion in tx; it fails once the transaction has been terminated.
+	txRun := func(tx neo4j.ExplicitTransaction) error {
+		res, err := tx.Run(context.Background(), "RETURN 1", nil)
+		if err != nil {
+			return err
+		}
+		_, err = res.Consume(context.Background())
+		return err
+	}
+
+	// openTx opens a transaction in its own session, tagged with metadata, and returns it with its server-side id.
+	openTx := func(t *testing.T) (neo4j.ExplicitTransaction, string) {
+		t.Helper()
+		ctx := context.Background()
+		session := (*dbs.GetDriver()).NewSession(ctx, neo4j.SessionConfig{})
+		t.Cleanup(func() { _ = session.Close(ctx) })
+		marker := tc.GetUniqueLabel("tx").String()
+		tx, err := session.BeginTransaction(ctx, neo4j.WithTxMetadata(map[string]any{"guardTest": marker}))
+		if err != nil {
+			t.Fatalf("opening a transaction: %v", err)
+		}
+		t.Cleanup(func() { _ = tx.Close(ctx) })
+		if err := txRun(tx); err != nil {
+			t.Fatalf("running in the transaction: %v", err)
+		}
+		records, err := tc.Service.ExecuteReadQuery(ctx, "SHOW TRANSACTIONS YIELD transactionId, metaData WHERE metaData.guardTest = $m RETURN transactionId", map[string]any{"m": marker})
+		if err != nil || len(records) != 1 {
+			t.Fatalf("finding the transaction id: %v (%d records)", err, len(records))
+		}
+		id, _ := records[0].AsMap()["transactionId"].(string)
+		return tx, id
+	}
+
+	t.Run("control: without the guard a read transaction terminates another session's transaction", func(t *testing.T) {
+		tx, id := openTx(t)
+		records, err := tc.Service.ExecuteReadQuery(context.Background(), "TERMINATE TRANSACTIONS $id YIELD message RETURN message", map[string]any{"id": id})
+		if err != nil || len(records) != 1 {
+			t.Fatalf("terminating %s: %v (%d records)", id, err, len(records))
+		}
+		if err := txRun(tx); err == nil {
+			t.Fatalf("expected the transaction to be terminated (TERMINATE said %v)", records[0].AsMap()["message"])
+		}
+	})
+
+	t.Run("blocks TERMINATE TRANSACTIONS and the transaction survives", func(t *testing.T) {
+		tc := newTestContext(t)
+		tx, id := openTx(t)
+		text := helpers.GetToolError(tc, cypher.ReadCypherHandler(tc.Deps), cypher.ReadCypherInput{Query: "TERMINATE TRANSACTIONS '" + id + "'"})
+		if !strings.Contains(text, "read-cypher blocked this query: TERMINATE commands are not allowed") {
+			t.Fatalf("expected a TERMINATE rejection, got %q", text)
+		}
+		if err := txRun(tx); err != nil {
+			t.Fatalf("the transaction was terminated: %v", err)
+		}
+	})
+
 	blocked := []struct {
 		name  string
 		query string
@@ -73,6 +130,11 @@ func TestReadCypherGuard(t *testing.T) {
 		{"SHOW SETTINGS", `SHOW SETTINGS YIELD name RETURN name`, "SHOW commands are not allowed"},
 		{"SHOW PROCEDURES", `SHOW PROCEDURES YIELD name RETURN name`, "SHOW commands are not allowed"},
 		{"SHOW TRANSACTIONS", `SHOW TRANSACTIONS YIELD transactionId RETURN transactionId`, "SHOW commands are not allowed"},
+		// EXPLAIN reports TERMINATE TRANSACTIONS as read-only ("r") on Neo4j 5 and 2025+.
+		{"TERMINATE TRANSACTION", `TERMINATE TRANSACTION 'neo4j-transaction-1'`, "TERMINATE commands are not allowed"},
+		{"TERMINATE TRANSACTIONS with a parameter", `TERMINATE TRANSACTIONS $ids`, "TERMINATE commands are not allowed"},
+		{"TERMINATE TRANSACTIONS with YIELD and RETURN", `TERMINATE TRANSACTIONS 'neo4j-transaction-1' YIELD transactionId, message RETURN transactionId, message`, "TERMINATE commands are not allowed"},
+		{"CYPHER 5 TERMINATE TRANSACTIONS", `CYPHER 5 TERMINATE TRANSACTIONS 'neo4j-transaction-1'`, "TERMINATE commands are not allowed"},
 		// A subquery expression nested in a list comprehension, quantifier, reduce(), CASE or map projection
 		// gets no operators of its own: Neo4j prints it as text in the enclosing operator's arguments.
 		// Without the text scan each of these LOAD CSV shapes fetched the URL.
@@ -146,19 +208,25 @@ func TestReadCypherGuard(t *testing.T) {
 		}
 	})
 
-	// Neo4j 2025+ accepts SHOW inside a subquery expression and prints it as text; Neo4j 5 rejects it as a
-	// syntax error. Either way the query must not run.
-	for _, query := range []string{
-		`RETURN [x IN [1] | COLLECT { SHOW SETTINGS YIELD name RETURN name }] AS c`,
-		`RETURN COLLECT { SHOW SETTINGS YIELD name RETURN name } AS c`,
-		`CALL () { SHOW SETTINGS YIELD name RETURN name } RETURN name`,
+	// Neo4j 2025+ accepts SHOW and TERMINATE inside a subquery expression and prints a nested one as text;
+	// Neo4j 5 rejects them as a syntax error. Either way the query must not run.
+	for _, tt := range []struct{ query, want string }{
+		{`RETURN [x IN [1] | COLLECT { SHOW SETTINGS YIELD name RETURN name }] AS c`, "SHOW"},
+		{`RETURN COLLECT { SHOW SETTINGS YIELD name RETURN name } AS c`, "SHOW"},
+		{`CALL () { SHOW SETTINGS YIELD name RETURN name } RETURN name`, "SHOW"},
+		{`RETURN [x IN [1] | COLLECT { TERMINATE TRANSACTIONS 'neo4j-transaction-1' YIELD message RETURN message }] AS c`, "TERMINATE"},
+		{`RETURN [x IN [1] | COUNT { TERMINATE TRANSACTION 'neo4j-transaction-1' YIELD message RETURN message }] AS c`, "TERMINATE"},
+		{`RETURN COLLECT { TERMINATE TRANSACTIONS 'neo4j-transaction-1' YIELD message RETURN message } AS c`, "TERMINATE"},
+		{`CALL () { TERMINATE TRANSACTIONS 'neo4j-transaction-1' YIELD message RETURN message } RETURN message`, "TERMINATE"},
+		// The SHOW operator comes first in the plan, so SHOW is the reason given.
+		{`SHOW TRANSACTIONS YIELD transactionId AS t TERMINATE TRANSACTIONS t YIELD message RETURN message`, "SHOW"},
 	} {
-		t.Run("blocks or Neo4j rejects "+query, func(t *testing.T) {
+		t.Run("blocks or Neo4j rejects "+tt.query, func(t *testing.T) {
 			tc := newTestContext(t)
-			text := helpers.GetToolError(tc, cypher.ReadCypherHandler(tc.Deps), cypher.ReadCypherInput{Query: query})
-			blocked := strings.Contains(text, "read-cypher blocked this query: SHOW commands are not allowed")
+			text := helpers.GetToolError(tc, cypher.ReadCypherHandler(tc.Deps), cypher.ReadCypherInput{Query: tt.query})
+			blocked := strings.Contains(text, "read-cypher blocked this query: "+tt.want+" commands are not allowed")
 			if !blocked && !strings.Contains(text, "Neo.ClientError.Statement.SyntaxError") {
-				t.Fatalf("expected a SHOW rejection or a Neo4j syntax error, got %q", text)
+				t.Fatalf("expected a %s rejection or a Neo4j syntax error, got %q", tt.want, text)
 			}
 		})
 	}

@@ -34,8 +34,9 @@ var loadCSVPattern = regexp.MustCompile(`(?i)\bLOAD\s+CSV\b`)
 // must be rejected. It rejects:
 //   - any LoadCSV operator, since LOAD CSV makes the server fetch a URL or read a file;
 //   - any Show* operator (SHOW SETTINGS, SHOW PROCEDURES, ...), which reports server configuration and activity;
+//   - any Terminate* operator (TERMINATE TRANSACTIONS), which kills other sessions' transactions;
 //   - any procedure call whose name is not in deps.ReadCypherAllowedProcedures;
-//   - the same LOAD CSV, SHOW and procedure calls inside a subquery expression that Neo4j prints as argument
+//   - the same LOAD CSV, SHOW, TERMINATE and procedure calls inside a subquery expression that Neo4j prints as argument
 //     text instead of planning it as operators (see scanPlanText);
 //   - any namespaced function call (e.g. apoc.load.json(...)) that is neither in deps.ReadCypherAllowedFunctions
 //     nor a built-in Cypher function according to SHOW FUNCTIONS.
@@ -71,7 +72,7 @@ func checkReadPlan(ctx context.Context, deps *tools.ToolDependencies, plan neo4j
 	return "", nil
 }
 
-// inspectPlan walks the plan tree. It returns a reason for LOAD CSV, SHOW commands and procedures outside the allowlist,
+// inspectPlan walks the plan tree. It returns a reason for LOAD CSV, SHOW and TERMINATE commands and procedures outside the allowlist,
 // and otherwise the namespaced function names not in the function allowlist, which still have to be checked
 // against the built-in functions.
 func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.NameAllowlist) (string, []string, error) {
@@ -93,6 +94,10 @@ func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.Nam
 		// server configuration and activity.
 		if strings.HasPrefix(operator, "Show") {
 			return "SHOW commands are not allowed", nil
+		}
+		// TERMINATE TRANSACTIONS is READ_ONLY too, yet kills other sessions' transactions.
+		if strings.HasPrefix(operator, "Terminate") {
+			return "TERMINATE commands are not allowed", nil
 		}
 
 		args := p.Arguments()
@@ -135,6 +140,9 @@ func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.Nam
 			}
 			if found.show {
 				return "SHOW commands are not allowed", nil
+			}
+			if found.terminate {
+				return "TERMINATE commands are not allowed", nil
 			}
 			for _, name := range found.procedures {
 				if !allowedProcedures.Allows(name) {
@@ -179,10 +187,11 @@ type planText struct {
 	procedures []string // procedure calls written inside an expression
 	loadCSV    bool     // a LOAD CSV clause inside an expression
 	show       bool     // a SHOW command inside an expression
+	terminate  bool     // a TERMINATE command inside an expression
 }
 
-// operatorKeywords are the keywords that can follow a variable named call or show in an expression;
-// any other word after CALL or SHOW is read as a procedure call or a SHOW command.
+// operatorKeywords are the keywords that can follow a variable named call, show or terminate in an expression;
+// any other word after CALL, SHOW or TERMINATE is read as a procedure call or a command.
 var operatorKeywords = map[string]bool{
 	"AS": true, "AND": true, "OR": true, "XOR": true, "IN": true, "IS": true, "CONTAINS": true,
 	"STARTS": true, "ENDS": true, "ASC": true, "DESC": true, "ASCENDING": true, "DESCENDING": true,
@@ -193,7 +202,8 @@ var operatorKeywords = map[string]bool{
 // Namespaced function calls are names with at least two dotted segments followed by "(" (e.g. apoc.load.json(...)).
 // A subquery expression (COLLECT/EXISTS/COUNT { ... }) nested in a list comprehension, a quantifier, reduce() or
 // CASE gets no operators of its own: Neo4j prints the whole subquery as text inside the argument, so its clauses
-// are found here too. A LOAD CSV clause appears as "LOAD CSV", a SHOW command as "SHOW <word>", and a procedure
+// are found here too. A LOAD CSV clause appears as "LOAD CSV", a SHOW command as "SHOW <word>", a TERMINATE
+// command as "TERMINATE <word>", and a procedure
 // call as "CALL name(" (Neo4j 2025+). Neo4j 5 prints such a procedure call as "ResolvedCall(...)", an AST dump
 // with unquoted names, so that form returns errProcedureCallText.
 //
@@ -237,6 +247,8 @@ func scanPlanText(text string) (planText, error) {
 				found.loadCSV = true
 			case prev == "SHOW" && !quoted && !operatorKeywords[word]:
 				found.show = true
+			case prev == "TERMINATE" && !quoted && !operatorKeywords[word]:
+				found.terminate = true
 			case prev == "CALL" && !operatorKeywords[word] && l.nextIsParen():
 				found.procedures = append(found.procedures, name)
 			case (word == "RESOLVEDCALL" || word == "UNRESOLVEDCALL") && l.nextIsParen():
