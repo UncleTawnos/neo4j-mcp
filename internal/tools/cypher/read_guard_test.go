@@ -227,6 +227,103 @@ func TestReadCypherHandler_PlanGuard(t *testing.T) {
 			denyAll:     true,
 			wantBlocked: "procedure db.labels",
 		},
+		// A subquery expression nested in a list comprehension, quantifier, reduce() or CASE has no operators
+		// of its own; Neo4j prints it as text in the argument (plans captured from 2026.10.1 and 5.24.2).
+		{
+			name:        "LOAD CSV in a COLLECT subquery in a list comprehension is blocked",
+			query:       `RETURN [x IN [1] | COLLECT { LOAD CSV FROM 'http://localhost:7474/' AS l RETURN l }] AS c`,
+			plan:        produce(node("Projection", `[x IN $autolist_0 | COLLECT {   LOAD CSV FROM "http://localhost:7474/" AS l   RETURN l AS l }] AS c`)),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			name:        "LOAD CSV in an EXISTS subquery in all() is blocked",
+			query:       `RETURN all(x IN [1] WHERE EXISTS { LOAD CSV FROM 'http://localhost:7474/' AS l RETURN l }) AS c`,
+			plan:        produce(node("Projection", `all(x IN $autolist_0 WHERE EXISTS {   LOAD CSV FROM "http://localhost:7474/" AS l   RETURN l AS l }) AS c`)),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			name:        "LOAD CSV in a COUNT subquery in reduce() is blocked (Neo4j 5 spacing)",
+			query:       `RETURN reduce(a = 0, x IN [1] | a + COUNT { LOAD CSV FROM 'http://localhost:7474/' AS l RETURN l }) AS c`,
+			plan:        produce(node("Projection", `reduce(a = $autoint_0, x IN $autolist_1 | a + COUNT { LOAD CSV FROM "http://localhost:7474/" AS l RETURN l AS l }) AS c`)),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			// Synthetic: the captured CASE plan breaks lines around CASE/END; this one also splits LOAD and CSV.
+			name:        "LOAD CSV split across lines in a CASE is blocked",
+			query:       `RETURN CASE WHEN true THEN COLLECT { LOAD CSV FROM 'http://localhost:7474/' AS l RETURN l } END AS c`,
+			plan:        produce(node("Projection", "CASE\n  WHEN true THEN COLLECT {   LOAD\nCSV FROM \"http://localhost:7474/\" AS l   RETURN l AS l }\nEND AS c")),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			name:        "LOAD CSV after an escaped URL literal is blocked",
+			query:       `RETURN [x IN [1] | COLLECT { LOAD CSV FROM 'http://h/?a=\'"\\' AS l RETURN l }] AS c, [x IN [1] | COLLECT { LOAD CSV FROM 'http://h/' AS k RETURN k }] AS d`,
+			plan:        produce(node("Projection", `[x IN $autolist_0 | COLLECT {   LOAD CSV FROM "http://h/?a='\"\\" AS l   RETURN l AS l }] AS c, [x IN $autolist_1 | COLLECT {   LOAD CSV FROM "http://h/" AS k   RETURN k AS k }] AS d`)),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			name:        "LOAD CSV in an ORDER BY list comprehension is blocked",
+			query:       `UNWIND [1] AS y RETURN y ORDER BY [x IN [1] | COUNT { LOAD CSV FROM 'http://localhost:7474/' AS l RETURN l }]`,
+			plan:        produce(node("Projection", "[x IN $autolist_1 | COUNT {   LOAD CSV FROM \"http://localhost:7474/\" AS l   RETURN l AS l }] AS `[x IN $autolist_1 | anon_1]`")),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			name:        "procedure call in a subquery in a list comprehension is checked against the procedure allowlist",
+			query:       `RETURN [x IN [1] | COLLECT { CALL apoc.coll.partition([1,2,3], 2) YIELD value RETURN value }] AS c`,
+			plan:        produce(node("Projection", "[x IN $autolist_2 | COLLECT {   CALL apoc.coll.partition($`autolist_0`, $`autoint_1`)     YIELD value   RETURN value AS value }] AS c")),
+			wantBlocked: "procedure apoc.coll.partition is not in the allowed procedures",
+		},
+		{
+			// Neo4j 5.24.2 prints the alias `a'` unquoted ("Variable(a')"), which a lexer reads as the start of a string.
+			name:        "LOAD CSV between Neo4j 5 procedure calls with quoted aliases is blocked",
+			query:       "RETURN [x IN [1] | COLLECT { CALL db.labels() YIELD label AS `a'` RETURN 1 AS v }] AS c, [x IN [1] | COLLECT { LOAD CSV FROM 'http://localhost:7474/' AS l RETURN l }] AS d, [x IN [1] | COLLECT { CALL db.labels() YIELD label AS `z'` RETURN 1 AS w }] AS e",
+			plan:        produce(node("Projection", "[x IN $autolist_1 | COLLECT { ResolvedCall(db.labels() :: label :: STRING,ArraySeq(),ArraySeq(ProcedureResultItem(Some(ProcedureOutput(label)),Variable(a'))),true,true,false,false) RETURN $`autoint_0` AS v }] AS c, [x IN $autolist_2 | COLLECT { LOAD CSV FROM \"http://localhost:7474/\" AS l RETURN l AS l }] AS d, [x IN $autolist_4 | COLLECT { ResolvedCall(db.labels() :: label :: STRING,ArraySeq(),ArraySeq(ProcedureResultItem(Some(ProcedureOutput(label)),Variable(z'))),true,true,false,false) RETURN $`autoint_3` AS w }] AS e")),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
+		{
+			name:        "SHOW in a subquery in a list comprehension is blocked",
+			query:       `RETURN [x IN [1] | COLLECT { SHOW SETTINGS YIELD name RETURN name }] AS c`,
+			plan:        produce(node("Projection", `[x IN $autolist_0 | COLLECT {   SHOW SETTINGS   YIELD name   RETURN name AS name }] AS c`)),
+			wantBlocked: "SHOW commands are not allowed",
+		},
+		{
+			name:        "SHOW SETTINGS is blocked",
+			query:       `SHOW SETTINGS YIELD name RETURN name`,
+			plan:        produce(node("ShowSettings", "allSettings, columns(name)")),
+			wantBlocked: "SHOW commands are not allowed",
+		},
+		{
+			name:        "SHOW FUNCTIONS under a filter is blocked",
+			query:       `SHOW FUNCTIONS YIELD name, isBuiltIn WHERE isBuiltIn RETURN name`,
+			plan:        produce(node("Filter", "isBuiltIn", node("ShowFunctions", "allFunctions, columns(name, isBuiltIn)"))),
+			wantBlocked: "SHOW commands are not allowed",
+		},
+		{
+			name:  "allowed procedure in a subquery in a list comprehension runs",
+			query: `RETURN [x IN [1] | COLLECT { CALL db.labels() YIELD label RETURN label }] AS c`,
+			plan:  produce(node("Projection", `[x IN $autolist_0 | COLLECT {   CALL db.labels()     YIELD label   RETURN label AS label }] AS c`)),
+		},
+		{
+			name:  "EXISTS subquery with a MATCH in a list comprehension runs",
+			query: `MATCH (n) RETURN [x IN [n] | EXISTS { MATCH (x)-->(m) WHERE m.x = 1 }] AS c`,
+			plan:  produce(node("Projection", "[x IN [n] | EXISTS {   MATCH (x)-[`anon_0`]->(m)     WHERE m.x IN [$`autoint_0`] }] AS c", node("AllNodesScan", "n"))),
+		},
+		{
+			name:  "variables named call, load, csv and show run",
+			query: `WITH 1 AS call, 2 AS load, 3 AS csv, 4 AS show RETURN [x IN [1] | call + load + csv] AS c, show AS s`,
+			plan:  produce(node("Projection", "[x IN $autolist_4 | (call + load) + csv] AS c, show AS s, call AS t, load AS u", node("Projection", "$autoint_0 AS call, $autoint_1 AS load, $autoint_2 AS csv, $autoint_3 AS show"))),
+		},
+		{
+			name:  "look-alike keywords in literals and quoted names run",
+			query: "RETURN 'LOAD CSV' AS a, n.`SHOW SETTINGS` AS `CALL apoc.load.json(`",
+			plan:  produce(node("Projection", "$autostring_0 AS a, 'SHOW SETTINGS' AS b, n.`SHOW SETTINGS` AS `CALL apoc.load.json(`, `LOAD` AS `CSV`, `CALL` AS c, `SHOW` AS d")),
+		},
+		{
+			// LOAD CSV is matched in quoted text too, as a backstop to the lexer; this is the cost.
+			name:        "quoted name spelling LOAD CSV is blocked",
+			query:       "MATCH (n) RETURN n.`load csv` AS x",
+			plan:        produce(node("Projection", "n.`load csv` AS x", node("AllNodesScan", "n"))),
+			wantBlocked: "LOAD CSV is not allowed",
+		},
 		{
 			name:  "plain MATCH runs",
 			query: `MATCH (n:Person) WHERE n.name = 'x' RETURN n`,
@@ -315,6 +412,17 @@ func TestReadCypherHandler_PlanGuardFailsClosed(t *testing.T) {
 		{name: "unreadable procedure details", plan: produce(node("ProcedureCall", ":: (value :: MAP)")), wantError: "unexpected procedure details"},
 		{name: "unterminated string in details", plan: produce(node("Projection", `"apoc.load.json(`)), wantError: "unterminated quoted text"},
 		{name: "unterminated backtick in details", plan: produce(node("Projection", "`apoc.load.json(")), wantError: "unterminated quoted text"},
+		// Neo4j 5.24.2 plans of procedure calls inside a subquery in a list comprehension.
+		{
+			name:      "Neo4j 5 ResolvedCall of a procedure outside the allowlist",
+			plan:      produce(node("Projection", "[x IN $autolist_1 | COLLECT { ResolvedCall(apoc.convert.toTree(paths :: LIST<PATH>, lowerCaseRels  =  true :: BOOLEAN, config  =  Map{} :: MAP) :: value :: MAP,ArraySeq(CoerceTo(AutoExtractedParameter(autolist_0,List<Any>,ExactSize(0)),List<Path>)),ArraySeq(ProcedureResultItem(None,Variable(value))),true,true,false,false) RETURN value AS value }] AS c")),
+			wantError: "cannot be checked",
+		},
+		{
+			name:      "Neo4j 5 ResolvedCall of an allowed procedure",
+			plan:      produce(node("Projection", "[x IN $autolist_0 | COLLECT { ResolvedCall(db.labels() :: label :: STRING,ArraySeq(),ArraySeq(ProcedureResultItem(None,Variable(label))),true,true,false,false) RETURN label AS label }] AS c")),
+			wantError: "cannot be checked",
+		},
 		{
 			name:             "built-in function lookup fails",
 			plan:             produce(node("Projection", "point.distance($a, $b) AS d")),

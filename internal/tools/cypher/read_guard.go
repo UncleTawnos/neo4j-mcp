@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -23,10 +24,19 @@ const builtInFunctionsQuery = "SHOW FUNCTIONS YIELD name, isBuiltIn WHERE isBuil
 // errUnterminated is returned when plan text ends inside a string literal or a backtick-quoted identifier.
 var errUnterminated = errors.New("unterminated quoted text in plan")
 
+// errProcedureCallText is returned for Neo4j 5's unscannable rendering of a procedure call inside an expression.
+var errProcedureCallText = errors.New("procedure call inside a subquery expression printed in a form that cannot be checked (Neo4j 5); move the CALL out of the list comprehension, quantifier, reduce() or CASE")
+
+// loadCSVPattern finds LOAD CSV anywhere in plan text, quoted or not, as a backstop to the lexer.
+var loadCSVPattern = regexp.MustCompile(`(?i)\bLOAD\s+CSV\b`)
+
 // checkReadPlan inspects the EXPLAIN plan of a read-cypher query and returns a non-empty reason when the query
 // must be rejected. It rejects:
 //   - any LoadCSV operator, since LOAD CSV makes the server fetch a URL or read a file;
+//   - any Show* operator (SHOW SETTINGS, SHOW PROCEDURES, ...), which reports server configuration and activity;
 //   - any procedure call whose name is not in deps.ReadCypherAllowedProcedures;
+//   - the same LOAD CSV, SHOW and procedure calls inside a subquery expression that Neo4j prints as argument
+//     text instead of planning it as operators (see scanPlanText);
 //   - any namespaced function call (e.g. apoc.load.json(...)) that is neither in deps.ReadCypherAllowedFunctions
 //     nor a built-in Cypher function according to SHOW FUNCTIONS.
 //
@@ -61,7 +71,7 @@ func checkReadPlan(ctx context.Context, deps *tools.ToolDependencies, plan neo4j
 	return "", nil
 }
 
-// inspectPlan walks the plan tree. It returns a reason for LoadCSV operators and procedures outside the allowlist,
+// inspectPlan walks the plan tree. It returns a reason for LOAD CSV, SHOW commands and procedures outside the allowlist,
 // and otherwise the namespaced function names not in the function allowlist, which still have to be checked
 // against the built-in functions.
 func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.NameAllowlist) (string, []string, error) {
@@ -78,6 +88,11 @@ func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.Nam
 		operator, _, _ := strings.Cut(p.Operator(), "@")
 		if operator == "LoadCSV" {
 			return "LOAD CSV is not allowed", nil
+		}
+		// SHOW SETTINGS, SHOW PROCEDURES, SHOW TRANSACTIONS and the like are READ_ONLY but expose
+		// server configuration and activity.
+		if strings.HasPrefix(operator, "Show") {
+			return "SHOW commands are not allowed", nil
 		}
 
 		args := p.Arguments()
@@ -96,6 +111,11 @@ func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.Nam
 			if !ok || key == "string-representation" {
 				continue
 			}
+			// Also matches inside quotes: string literals are parameterized in plans, so this only costs
+			// look-alike quoted names, and it still holds if the lexer below were misled.
+			if loadCSVPattern.MatchString(text) {
+				return "LOAD CSV is not allowed", nil
+			}
 			if isProcedureCall && key == "Details" {
 				name, rest, err := leadingCallName(text)
 				if err != nil {
@@ -106,11 +126,22 @@ func inspectPlan(plan neo4j.Plan, allowedProcedures, allowedFunctions config.Nam
 				}
 				text = rest // the arguments may still call functions
 			}
-			calls, err := namespacedCalls(text)
+			found, err := scanPlanText(text)
 			if err != nil {
 				return "", err
 			}
-			for _, name := range calls {
+			if found.loadCSV {
+				return "LOAD CSV is not allowed", nil
+			}
+			if found.show {
+				return "SHOW commands are not allowed", nil
+			}
+			for _, name := range found.procedures {
+				if !allowedProcedures.Allows(name) {
+					return fmt.Sprintf("procedure %s is not in the allowed procedures (NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES)", name), nil
+				}
+			}
+			for _, name := range found.functions {
 				if !allowedFunctions.Allows(name) && !seen[name] {
 					seen[name] = true
 					unlisted = append(unlisted, name)
@@ -142,34 +173,81 @@ type planLexer struct {
 func isIdentStart(c rune) bool { return c == '_' || unicode.IsLetter(c) }
 func isIdentPart(c rune) bool  { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
 
-// namespacedCalls returns the names of calls with at least two dotted segments (e.g. apoc.load.json) in text.
+// planText is what scanPlanText finds in one plan argument.
+type planText struct {
+	functions  []string // namespaced function calls, e.g. apoc.text.join
+	procedures []string // procedure calls written inside an expression
+	loadCSV    bool     // a LOAD CSV clause inside an expression
+	show       bool     // a SHOW command inside an expression
+}
+
+// operatorKeywords are the keywords that can follow a variable named call or show in an expression;
+// any other word after CALL or SHOW is read as a procedure call or a SHOW command.
+var operatorKeywords = map[string]bool{
+	"AS": true, "AND": true, "OR": true, "XOR": true, "IN": true, "IS": true, "CONTAINS": true,
+	"STARTS": true, "ENDS": true, "ASC": true, "DESC": true, "ASCENDING": true, "DESCENDING": true,
+}
+
+// scanPlanText scans one plan argument for calls and clauses.
+//
+// Namespaced function calls are names with at least two dotted segments followed by "(" (e.g. apoc.load.json(...)).
+// A subquery expression (COLLECT/EXISTS/COUNT { ... }) nested in a list comprehension, a quantifier, reduce() or
+// CASE gets no operators of its own: Neo4j prints the whole subquery as text inside the argument, so its clauses
+// are found here too. A LOAD CSV clause appears as "LOAD CSV", a SHOW command as "SHOW <word>", and a procedure
+// call as "CALL name(" (Neo4j 2025+). Neo4j 5 prints such a procedure call as "ResolvedCall(...)", an AST dump
+// with unquoted names, so that form returns errProcedureCallText.
+//
 // String literals and parameters are skipped; backtick-quoted segments count as name segments, so
-// `apoc`.`load`.`json`( is a call while a quoted alias such as `apoc.load.json(` is not.
-func namespacedCalls(text string) ([]string, error) {
+// `apoc`.`load`.`json`( is a call while a quoted alias such as `apoc.load.json(` is not, and a quoted `CALL`
+// is not a keyword.
+func scanPlanText(text string) (planText, error) {
 	l := &planLexer{r: []rune(text)}
-	var names []string
+	var found planText
+	prev := "" // the previous unquoted one-segment word, when only whitespace follows it
 	for l.i < len(l.r) {
 		c := l.r[l.i]
 		switch {
+		case unicode.IsSpace(c):
+			l.i++
+			continue // keeps prev, so "LOAD   CSV" and "LOAD\nCSV" are one keyword sequence
 		case c == '\'' || c == '"':
 			if err := l.skipString(c); err != nil {
-				return nil, err
+				return planText{}, err
 			}
 		case c == '$':
 			l.i++
 			if l.i < len(l.r) && (isIdentPart(l.r[l.i]) || l.r[l.i] == '`') {
 				if _, err := l.readSegment(); err != nil {
-					return nil, err
+					return planText{}, err
 				}
 			}
 		case isIdentStart(c) || c == '`':
+			quoted := c == '`'
 			segments, err := l.readName()
 			if err != nil {
-				return nil, err
+				return planText{}, err
 			}
-			if len(segments) > 1 && l.nextIsParen() {
-				names = append(names, strings.Join(segments, "."))
+			word := ""
+			if !quoted && len(segments) == 1 {
+				word = strings.ToUpper(segments[0])
 			}
+			name := strings.Join(segments, ".")
+			switch {
+			case prev == "LOAD" && word == "CSV":
+				found.loadCSV = true
+			case prev == "SHOW" && !quoted && !operatorKeywords[word]:
+				found.show = true
+			case prev == "CALL" && !operatorKeywords[word] && l.nextIsParen():
+				found.procedures = append(found.procedures, name)
+			case (word == "RESOLVEDCALL" || word == "UNRESOLVEDCALL") && l.nextIsParen():
+				// Neo4j 5 prints a procedure call inside an expression as an AST dump in which names are not
+				// quoted (e.g. "Variable(a')" for the alias `a'`), so the text after it cannot be scanned.
+				return planText{}, errProcedureCallText
+			case len(segments) > 1 && l.nextIsParen():
+				found.functions = append(found.functions, name)
+			}
+			prev = word
+			continue
 		case unicode.IsDigit(c):
 			for l.i < len(l.r) && (isIdentPart(l.r[l.i]) || l.r[l.i] == '.') {
 				l.i++
@@ -177,8 +255,9 @@ func namespacedCalls(text string) ([]string, error) {
 		default:
 			l.i++
 		}
+		prev = ""
 	}
-	return names, nil
+	return found, nil
 }
 
 // leadingCallName reads the procedure name at the start of a ProcedureCall's details,
