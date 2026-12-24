@@ -1,39 +1,63 @@
-# Neo4j MCP Server Docker Image
+<!-- mcp-name: io.github.neo4j/mcp -->
 
-Docker image that packages the official [Neo4j MCP server](https://github.com/neo4j/mcp) binary for easy containerized deployment.
+# Neo4j MCP
 
-## Quick Start
+Neo4j MCP gives AI assistants and LLM-powered tools direct, structured access to your Neo4j graph database.
+By implementing the Model Context Protocol (MCP), it acts as a bridge between any MCP-compatible client, such as Claude, Cursor, or VS Code with MCP support, and your Neo4j instance.
+
+## Features
+
+- Explore your graph schema - discover node labels, relationship types, and property keys
+- Let AI reason on your data model without prior knowledge
+- Run Cypher queries - execute, read, and write queries against your database in response to natural language prompts
+- Inspect and analyze data - retrieve nodes, relationships, and paths to answer questions, generate summaries, or feed data to other workflows
+
+## Tools
+
+- `get-schema` — introspect labels, relationship types, property keys
+- `read-cypher` — execute read-only Cypher queries that do not modify database data, enforced via `EXPLAIN` and Neo4j's query-type classification. The `EXPLAIN` plan is also checked: `LOAD CSV` is rejected, and procedures and non-built-in functions must be on an allowlist (`NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES`, `NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS`), so APOC loaders and dynamic-Cypher helpers cannot be used to fetch URLs. **Note:** an allowlisted procedure or function that Neo4j classifies as read-only but that modifies data or performs I/O passes both checks; review what you add to the allowlists.
+- `write-cypher` — execute write Cypher queries (disabled if `NEO4J_MCP_READ_ONLY=true`)
+- `list-gds-procedures` — list available GDS procedures
+
+## Installation
+
+**Install with PyPI:**
 
 ```bash
-docker run --rm -p 8000:8000 ghcr.io/uncletawnos/neo4j-mcp:latest
+pip install neo4j-mcp-server
 ```
 
-### Build Locally
+For manual installation or using `brew`, please see [MCP documentation -> Installation](https://neo4j.com/docs/mcp/current/installation).
 
-```bash
-docker build -t neo4j-mcp .
+## Server configuration (VSCode - STDIO)
+
+Create / edit `mcp.json`:
+
+```json
+{
+  "servers": {
+    "neo4j": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-m", "neo4j_mcp_server"],
+      "env": {
+        "NEO4J_MCP_URI": "bolt://localhost:7687",
+        "NEO4J_MCP_USERNAME": "neo4j",
+        "NEO4J_MCP_PASSWORD": "password",
+        "NEO4J_MCP_DATABASE": "neo4j",
+      }
+    }
+  }
+}
 ```
 
-### Configuration
+See [MCP documentation > Configuration](https://neo4j.com/docs/mcp/current/configuration) for more details.
 
-The container runs `neo4j-mcp` as its entrypoint. Pass any arguments directly:
 
-```bash
-docker run --rm -p 8000:8000 ghcr.io/uncletawnos/neo4j-mcp:latest --help
-```
+## Links
 
-The Neo4j MCP version can be configured at build time:
+- [Documentation](https://neo4j.com/docs/mcp/current/): The official Neo4j MCP documentation.
+- [Discord](https://discord.gg/neo4j): The Neo4j discord channel.
+- [Contributing Guide](CONTRIBUTING.md): Contribution workflow, development environment, mocks and testing.
 
-```bash
-docker build --build-arg NEO4J_MCP_VERSION=1.4.6 -t neo4j-mcp .
-```
-
-## Supported Architectures
-
-- `linux/amd64`
-
-## License
-
-The code in this repository (Dockerfile, workflows, etc.) is licensed under the [MIT License](LICENSE).
-
-The Neo4j MCP server binary downloaded during the build is subject to its own license terms. Please review the [Neo4j MCP repository](https://github.com/neo4j/mcp) for applicable licensing before use.
+For issues and feedback, you can also create a GitHub issue with reproduction details (omit sensitive data).

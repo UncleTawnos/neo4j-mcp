@@ -1,0 +1,58 @@
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "extends": ["config:best-practices"],
+    "rebaseWhen": "conflicted",
+    "automerge": true,
+    "major": {
+        "automerge": false
+    },    
+    "timezone": "Europe/London",
+    "schedule": ["* 0-4 1,15 * *"],
+    "vulnerabilityAlerts": {
+        "labels": ["security"]
+    },
+    "separateMajorMinor": true,
+    "minimumReleaseAge": "3 days",
+    "customManagers": [
+        {
+            "customType": "regex",
+            "managerFilePatterns": ["\\.github/workflows/publish-mcp-registry\\.yml$"],
+            "matchStrings": ["modelcontextprotocol/registry/releases/download/(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
+            "datasourceTemplate": "github-releases",
+            "depNameTemplate": "modelcontextprotocol/registry"
+        },
+        {
+            "customType": "regex",
+            "managerFilePatterns": ["\\.github/workflows/[^/]+\\.yml$"],
+            "matchStrings": ["version: (?<currentValue>v\\d+\\.\\d+\\.\\d+) # renovate: changie"],
+            "datasourceTemplate": "github-releases",
+            "depNameTemplate": "miniscruff/changie"
+        },
+        {
+            "customType": "regex",
+            "managerFilePatterns": ["\\.github/workflows/[^/]+\\.yml$"],
+            "matchStrings": ["version: (?<currentValue>v\\d+\\.\\d+\\.\\d+) # renovate: golangci-lint"],
+            "datasourceTemplate": "github-releases",
+            "depNameTemplate": "golangci/golangci-lint"
+        }
+    ],
+    "packageRules": [
+        {
+            "matchUpdateTypes": ["major"],
+            "groupName": null
+        },
+        {
+            "matchUpdateTypes": ["minor", "patch", "digest"],
+            "groupName": "minor-and-patch"
+        },
+        {
+            "matchFileNames": ["docs/**"],
+            "groupName": "docs build",
+            "automerge": false
+        },
+        {
+            "matchPackageNames": ["neo4j/docs-tools"],
+            "pinDigests": false
+        }
+    ]
+}

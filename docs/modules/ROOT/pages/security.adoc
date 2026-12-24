@@ -1,0 +1,19 @@
+= Security
+
+Use a restricted Neo4j user for exploring the database.
+To avoid undesirable operations or even data loss, it is also advisable to review Cypher queries generated with MCP before executing them against a database, especially when it is a production database.
+
+== Queries that reach outside the database
+
+Some read-only Cypher makes the Neo4j server itself fetch URLs or read files: `LOAD CSV FROM 'http://...'`, APOC loaders such as `apoc.load.json` and `apoc.load.jsonParams`, and dynamic-Cypher helpers such as `apoc.cypher.run` or the function `apoc.cypher.runFirstColumnSingle`.
+If text the client LLM reads (for example node properties or alert annotations) can steer it, such a query becomes server-side request forgery against services the Neo4j server can reach, including cloud metadata endpoints.
+
+`read-cypher` blocks these queries by inspecting each query's `EXPLAIN` plan: `LOAD CSV` is always rejected, and procedures and non-built-in functions must be on an allowlist.
+See xref:tools.adoc#read-cypher-plan-check[Plan check] for the rules, defaults and the `NEO4J_MCP_READ_CYPHER_ALLOWED_PROCEDURES` and `NEO4J_MCP_READ_CYPHER_ALLOWED_FUNCTIONS` options.
+Add a procedure or function to an allowlist only after checking that it cannot perform I/O or run Cypher from a string.
+
+`write-cypher` has no such check.
+Run with `NEO4J_MCP_READ_ONLY=true` wherever the MCP client is an LLM that reads untrusted data.
+
+The plan check limits what the MCP server sends; it does not replace restrictions in Neo4j itself.
+Where possible, also restrict the Neo4j side, for example with `dbms.security.procedures.allowlist`, by not granting APOC and GDS unrestricted access, and with network egress rules for the Neo4j server.
